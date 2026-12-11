@@ -1,4 +1,4 @@
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 import type {
   AdaptiveAnalysisResult,
   AdminAutomationRunItem,

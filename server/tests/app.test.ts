@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { NextFunction, Response } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
+import {
+  DEFAULT_GUEST_UID,
+  requireRole,
+  resolveGuestUidFromHeader,
+  type AuthRequest,
+} from '../middleware/auth.ts';
 import {
   buildIdempotencyKey,
   computeNextRunDate,
@@ -20,6 +25,7 @@ import {
   runPythonAnalyzer,
   type AnalyzerPayload,
 } from '../services/learningTwinEngine.ts';
+import { isValidGuestId, sanitizeHttpsPhotoUrl } from '../../src/lib/guestSession.ts';
 
 function createMockRes() {
   const res = {
@@ -87,17 +93,11 @@ test('Adaptive priority scoring formula ranks weak high-difficulty subjects high
   assert.equal(osWeakScore, 73.8);
 });
 
-test('Auth middleware rejects missing or empty Bearer token with 401', async () => {
-  const reqNoHeader = { headers: {} } as AuthRequest;
-  const res1 = createMockRes();
-  let nextCalled = false;
-
-  await requireAuth(reqNoHeader, res1 as unknown as Response, (() => {
-    nextCalled = true;
-  }) as NextFunction);
-
-  assert.equal(res1.statusCode, 401);
-  assert.equal(nextCalled, false);
+test('Guest Mode middleware resolves valid X-Guest-Id and falls back cleanly on missing/malformed headers', () => {
+  assert.equal(resolveGuestUidFromHeader(undefined), DEFAULT_GUEST_UID);
+  assert.equal(resolveGuestUidFromHeader('bad!id'), DEFAULT_GUEST_UID);
+  assert.equal(resolveGuestUidFromHeader('guest_abc12345'), 'guest_abc12345');
+  assert.equal(resolveGuestUidFromHeader(['guest_first_id_1', 'other']), 'guest_first_id_1');
 });
 
 test('RBAC requireRole enforces student vs faculty/admin boundaries', () => {
@@ -428,3 +428,11 @@ test('Learning Twin weight normalization and spaced repetition interval dates ar
   );
 });
 
+test('Guest session helpers validate guest IDs and block unsafe avatar URLs', () => {
+  assert.equal(isValidGuestId('guest_1234567890'), true);
+  assert.equal(isValidGuestId('short'), false);
+  assert.equal(isValidGuestId('../etc/passwd'), false);
+  assert.equal(sanitizeHttpsPhotoUrl('https://example.com/avatar.png'), 'https://example.com/avatar.png');
+  assert.equal(sanitizeHttpsPhotoUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeHttpsPhotoUrl('http://insecure.example.com/a.png'), '');
+});

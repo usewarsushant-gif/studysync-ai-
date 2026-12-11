@@ -34,7 +34,7 @@ import { apiClient } from '../services/apiClient';
 import type { AnalyticsOverview, TaskItem } from '../types';
 
 export function DashboardPage() {
-  const { dbUser, enrollments, announcements, seedDemoWorkspace } = useAuth();
+  const { dbUser, guestPrefs, enrollments, announcements, seedDemoWorkspace } = useAuth();
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,35 +111,53 @@ export function DashboardPage() {
     (kpis?.pendingTasks ?? 0) === 0 &&
     (kpis?.completedTasks ?? 0) === 0;
 
+  const safeAvatar = guestPrefs.photoURL.startsWith('https://') ? guestPrefs.photoURL : '';
+  const displayName = dbUser?.displayName || guestPrefs.displayName || 'Guest Student';
+
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
       <section className="bg-[#111827] border border-slate-800/90 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-blue-400">
-            {dbUser?.branch} · {dbUser?.semester}
-          </p>
-          <h2 className="mt-1 font-display text-2xl font-semibold text-slate-50">
-            Welcome back, {dbUser?.displayName ?? 'Student'}
-          </h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Daily study target:{' '}
-            <span className="text-slate-200 font-mono tabular-nums">
-              {dbUser?.dailyStudyGoalHours ?? 4}h/day
-            </span>{' '}
-            · Mean quiz accuracy:{' '}
-            <span className="text-slate-200 font-mono tabular-nums">
-              {kpis?.avgQuizScore ?? 0}%
-            </span>
-            {gam ? (
-              <>
-                {' '}
-                · Level{' '}
-                <span className="text-slate-200 font-mono tabular-nums">{gam.level}</span> (
-                <span className="text-amber-300 font-mono tabular-nums">{gam.totalPoints} pts</span>)
-              </>
-            ) : null}
-          </p>
+        <div className="flex items-start sm:items-center gap-4">
+          {safeAvatar ? (
+            <img
+              src={safeAvatar}
+              alt={displayName}
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border border-blue-500/40 shrink-0"
+            />
+          ) : (
+            <div className="w-12 h-12 rounded-full bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-base font-semibold text-blue-300 shrink-0">
+              {displayName.slice(0, 1).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <p className="text-xs font-medium text-blue-400">
+              Guest Mode · {dbUser?.branch ?? guestPrefs.branch} ·{' '}
+              {dbUser?.semester ?? guestPrefs.semester}
+            </p>
+            <h2 className="mt-1 font-display text-2xl font-semibold text-slate-50">
+              Welcome back, {displayName}
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Daily target:{' '}
+              <span className="text-slate-200 font-mono tabular-nums">
+                {dbUser?.dailyStudyGoalHours ?? guestPrefs.dailyStudyGoalHours}h/day
+              </span>{' '}
+              · Quiz avg:{' '}
+              <span className="text-slate-200 font-mono tabular-nums">
+                {kpis?.avgQuizScore ?? 0}%
+              </span>
+              {gam ? (
+                <>
+                  {' '}
+                  · Level{' '}
+                  <span className="text-slate-200 font-mono tabular-nums">{gam.level}</span> (
+                  <span className="text-amber-300 font-mono tabular-nums">{gam.totalPoints} pts</span>)
+                </>
+              ) : null}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

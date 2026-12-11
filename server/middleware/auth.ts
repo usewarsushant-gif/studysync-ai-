@@ -1,6 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from '../../src/lib/firebase-admin.ts';
 import { db } from '../../src/db/index.ts';
 import { roles, users } from '../../src/db/schema.ts';
 
@@ -18,13 +17,26 @@ export interface DbUserContext {
   dailyStudyGoalHours: number;
   isActive: boolean;
   seededDemo: boolean;
+  createdAt?: string;
 }
 
 export interface AuthRequest extends Request {
   user?: DbUserContext;
 }
 
+const GUEST_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+export const DEFAULT_GUEST_UID = 'guest_workspace_default';
+
 let rolesBootstrapped = false;
+
+export function resolveGuestUidFromHeader(rawHeader: string | string[] | undefined): string {
+  const candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+  if (GUEST_ID_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_GUEST_UID;
+}
 
 async function ensureDefaultRoles(): Promise<Record<UserRole, number>> {
   const existing = await db.select().from(roles);
@@ -36,7 +48,7 @@ async function ensureDefaultRoles(): Promise<Record<UserRole, number>> {
   }
 
   const defaults: Array<{ name: UserRole; description: string }> = [
-    { name: 'student', description: 'Student learner with private RAG, quizzes, and planner access' },
+    { name: 'student', description: 'Student learner with RAG, quizzes, and planner access' },
     { name: 'faculty', description: 'Faculty instructor managing assigned subjects, notes, and assignments' },
     { name: 'admin', description: 'Platform administrator managing users, roles, and subjects' },
   ];
@@ -66,56 +78,33 @@ export async function requireAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized: Missing Bearer token.' });
-    return;
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Unauthorized: Empty token.' });
-    return;
-  }
+  const guestUid = resolveGuestUidFromHeader(req.headers['x-guest-id']);
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    const uid = decoded.uid;
-    const email = decoded.email ?? `${uid}@studysync.local`;
-    const displayName = (decoded.name as string | undefined) || email.split('@')[0] || 'Student';
-
     const roleMap = rolesBootstrapped ? null : await ensureDefaultRoles();
-    const existingRows = await db.select().from(users).where(eq(users.uid, uid));
+    const existingRows = await db.select().from(users).where(eq(users.uid, guestUid));
 
     let dbUser = existingRows[0];
     if (!dbUser) {
-      const allUsersCount = await db.select({ id: users.id }).from(users).limit(1);
-      const initialRole: UserRole =
-        email.toLowerCase() === 'usewarsushant@gmail.com' || allUsersCount.length === 0
-          ? 'admin'
-          : 'student';
-
       const rolesLookup = roleMap ?? (await ensureDefaultRoles());
       const inserted = await db
         .insert(users)
         .values({
-          uid,
-          email,
-          displayName: displayName.slice(0, 100),
-          roleId: rolesLookup[initialRole],
-          roleName: initialRole,
+          uid: guestUid,
+          email: `${guestUid}@studysync.local`,
+          displayName: 'Guest Student',
+          roleId: rolesLookup.student,
+          roleName: 'student',
+          branch: 'B.Tech CSE (Data Science)',
+          semester: 'Semester 6',
+          college: 'StudySync Guest Workspace',
         })
         .onConflictDoUpdate({
           target: users.uid,
-          set: { email, updatedAt: new Date() },
+          set: { updatedAt: new Date() },
         })
         .returning();
       dbUser = inserted[0];
-    }
-
-    if (!dbUser.isActive) {
-      res.status(403).json({ error: 'Account is deactivated. Contact an administrator.' });
-      return;
     }
 
     req.user = {
@@ -130,19 +119,20 @@ export async function requireAuth(
       dailyStudyGoalHours: dbUser.dailyStudyGoalHours,
       isActive: dbUser.isActive,
       seededDemo: dbUser.seededDemo,
+      createdAt: dbUser.createdAt?.toISOString?.() ?? undefined,
     };
 
     next();
   } catch (err) {
-    console.error('Authentication error:', err);
-    res.status(401).json({ error: 'Unauthorized: Invalid or expired token.' });
+    console.error('Guest workspace resolution error:', err);
+    res.status(500).json({ error: 'Failed to initialize guest academic workspace.' });
   }
 }
 
 export function requireRole(allowedRoles: UserRole[]) {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {
     if (!req.user) {
-      res.status(401).json({ error: 'Unauthorized.' });
+      res.status(401).json({ error: 'Workspace context missing.' });
       return;
     }
     if (!allowedRoles.includes(req.user.roleName)) {

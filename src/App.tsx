@@ -1,10 +1,8 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
-import { AuthScreen } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { AdaptiveEnginePage } from './pages/AdaptiveEnginePage';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { AdminPage } from './pages/AdminPage';
@@ -25,23 +23,6 @@ import { TasksPage } from './pages/TasksPage';
 import { VoiceAssistantPage } from './pages/VoiceAssistantPage';
 
 function WorkspaceRoutes() {
-  const { firebaseUser, authReady, dbUser, contextLoading } = useAuth();
-
-  if (!authReady || (firebaseUser && !dbUser && contextLoading)) {
-    return (
-      <div className="min-h-screen bg-[#0A0F1E] flex items-center justify-center text-slate-300">
-        <div className="flex items-center gap-3 text-sm">
-          <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
-          <span>Initializing StudySync AI workspace...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!firebaseUser) {
-    return <AuthScreen />;
-  }
-
   return (
     <Routes>
       <Route element={<Layout />}>

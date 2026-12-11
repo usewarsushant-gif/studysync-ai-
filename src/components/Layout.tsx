@@ -19,9 +19,9 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
-  LogOut,
   Menu,
   Mic,
+  Settings2,
   Shield,
   UserCircle,
   Users,
@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { sanitizeHttpsPhotoUrl } from '../lib/guestSession';
 import { apiClient } from '../services/apiClient';
 import type { NotificationItem } from '../types';
 import { NotificationDrawer } from './NotificationDrawer';
@@ -78,13 +79,19 @@ const ROUTE_TITLES: Record<string, string> = {
   '/analytics': 'Academic Performance Analytics',
   '/faculty': 'Faculty Academic Portal',
   '/admin': 'Administrator Control Panel',
-  '/profile': 'Profile & Enrolled Subjects',
+  '/profile': 'Guest Profile & Subjects',
 };
 
 export function Layout() {
-  const { dbUser, enrollments, logout } = useAuth();
+  const {
+    dbUser,
+    guestPrefs,
+    enrollments,
+    updateSidebarPreference,
+    recordModuleVisit,
+  } = useAuth();
   const location = useLocation();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(guestPrefs.sidebarCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -100,7 +107,8 @@ export function Layout() {
 
   useEffect(() => {
     void loadNotifications();
-  }, [loadNotifications, location.pathname]);
+    recordModuleVisit(location.pathname);
+  }, [loadNotifications, location.pathname, recordModuleVisit]);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const pageTitle = ROUTE_TITLES[location.pathname] ?? 'StudySync AI';
@@ -108,6 +116,14 @@ export function Layout() {
   const role = dbUser?.roleName ?? 'student';
   const showFaculty = role === 'faculty' || role === 'admin';
   const showAdmin = role === 'admin';
+  const avatarUrl = sanitizeHttpsPhotoUrl(guestPrefs.photoURL);
+  const displayName = dbUser?.displayName || guestPrefs.displayName || 'Guest Student';
+
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    updateSidebarPreference(next);
+  };
 
   const renderNavLink = (item: NavEntry, onClick?: () => void) => {
     const Icon = item.icon;
@@ -161,7 +177,7 @@ export function Layout() {
         ) : (
           <button
             type="button"
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={toggleCollapsed}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800"
           >
@@ -183,7 +199,7 @@ export function Layout() {
         <div className="pt-4">
           {(!collapsed || isMobile) && (
             <p className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              Planning & Growth
+              Planning &amp; Growth
             </p>
           )}
           {PLANNING_GROWTH_NAV.map((item) =>
@@ -213,7 +229,7 @@ export function Layout() {
 
         <div className="pt-4">
           {renderNavLink(
-            { to: '/profile', label: 'Profile & Subjects', icon: UserCircle },
+            { to: '/profile', label: 'Guest Profile & Subjects', icon: UserCircle },
             isMobile ? () => setMobileOpen(false) : undefined
           )}
         </div>
@@ -221,24 +237,36 @@ export function Layout() {
 
       <div className="p-3 border-t border-slate-800/80 space-y-3 shrink-0">
         {(!collapsed || isMobile) && (
-          <div className="px-1 min-w-0">
-            <p className="text-xs font-semibold text-slate-200 truncate">
-              {dbUser?.displayName ?? 'Student'}
-            </p>
-            <p className="text-[11px] text-slate-400 truncate mt-0.5 capitalize">
-              {role} · {enrollments.length} enrolled subjects
-            </p>
+          <div className="px-1 min-w-0 flex items-center gap-2.5">
+            {avatarUrl ? (
+              <img
+                src={avatarUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-full object-cover border border-blue-500/40 shrink-0"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-[11px] font-semibold text-blue-300 shrink-0">
+                {displayName.slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-200 truncate">{displayName}</p>
+              <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                Guest Mode · {enrollments.length} subjects
+              </p>
+            </div>
           </div>
         )}
-        <button
-          type="button"
-          onClick={() => void logout()}
-          title="Sign Out"
+        <NavLink
+          to="/profile"
+          onClick={isMobile ? () => setMobileOpen(false) : undefined}
+          title="Guest Settings"
           className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 bg-[#111827] hover:bg-slate-800 border border-slate-800 transition-colors whitespace-nowrap"
         >
-          <LogOut className="w-3.5 h-3.5 shrink-0" />
-          {(!collapsed || isMobile) && <span>Sign Out</span>}
-        </button>
+          <Settings2 className="w-3.5 h-3.5 shrink-0" />
+          {(!collapsed || isMobile) && <span>Guest Settings</span>}
+        </NavLink>
       </div>
     </div>
   );
@@ -310,8 +338,8 @@ export function Layout() {
               )}
             </button>
 
-            <span className="hidden md:inline text-xs text-slate-400 capitalize pl-1 border-l border-slate-800">
-              {role}
+            <span className="hidden md:inline text-xs text-blue-300 pl-2 border-l border-slate-800">
+              Guest Mode
             </span>
           </div>
         </header>

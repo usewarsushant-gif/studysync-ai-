@@ -1,192 +1,186 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  type User,
-} from 'firebase/auth';
-import { auth } from '../lib/firebase';
+  getOrCreateGuestId,
+  loadGuestPreferences,
+  resetGuestSession,
+  sanitizeHttpsPhotoUrl,
+  saveGuestPreferences,
+  type GuestPreferences,
+} from '../lib/guestSession';
 import { apiClient } from '../services/apiClient';
 import type { AnnouncementItem, DbUser, EnrollmentItem, SubjectItem } from '../types';
 
 interface AuthContextValue {
-  firebaseUser: User | null;
-  authReady: boolean;
+  guestId: string;
+  guestPrefs: GuestPreferences;
+  isGuestMode: true;
   dbUser: DbUser | null;
   enrollments: EnrollmentItem[];
   subjects: SubjectItem[];
   announcements: AnnouncementItem[];
   contextLoading: boolean;
-  authError: string | null;
-  clearAuthError: () => void;
-  signInWithGoogle: () => Promise<void>;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (input: {
+  workspaceError: string | null;
+  updateAccountProfile: (input: {
     displayName: string;
-    email: string;
-    password: string;
+    photoURL?: string;
     branch: string;
     semester: string;
+    college: string;
+    dailyStudyGoalHours: number;
   }) => Promise<void>;
-  logout: () => Promise<void>;
+  updateSidebarPreference: (collapsed: boolean) => void;
+  recordModuleVisit: (routePath: string) => void;
+  resetGuestWorkspace: () => Promise<void>;
   refreshContext: () => Promise<void>;
   seedDemoWorkspace: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function mapAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code ?? '';
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-      return 'Sign-in popup was closed before completing authentication.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is disabled in Firebase Console. Use Google Sign-In or enable Email/Password.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Invalid email or password.';
-    case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Please sign in instead.';
-    case 'auth/weak-password':
-      return 'Password must be at least 6 characters.';
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Please try again shortly.';
-    default:
-      return err instanceof Error ? err.message : 'Authentication failed.';
-  }
+function buildInitialGuestUser(guestId: string, prefs: GuestPreferences): DbUser {
+  return {
+    id: 0,
+    uid: guestId,
+    email: `${guestId}@studysync.local`,
+    displayName: prefs.displayName,
+    roleName: 'student',
+    branch: prefs.branch,
+    semester: prefs.semester,
+    college: prefs.college,
+    dailyStudyGoalHours: prefs.dailyStudyGoalHours,
+    isActive: true,
+    seededDemo: false,
+  };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [dbUser, setDbUser] = useState<DbUser | null>(null);
+  const [guestId, setGuestId] = useState<string>(() => getOrCreateGuestId());
+  const [guestPrefs, setGuestPrefs] = useState<GuestPreferences>(() => loadGuestPreferences());
+  const [dbUser, setDbUser] = useState<DbUser | null>(() =>
+    buildInitialGuestUser(getOrCreateGuestId(), loadGuestPreferences())
+  );
   const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
-  const [contextLoading, setContextLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [contextLoading, setContextLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
-  const hydrateFromBackend = useCallback(async () => {
-    if (!auth.currentUser) return;
+  const hydrateWorkspace = useCallback(async () => {
     setContextLoading(true);
+    setWorkspaceError(null);
     try {
       const data = await apiClient.getMe();
       setDbUser(data.user);
       setEnrollments(data.enrollments);
       setSubjects(data.subjects);
       setAnnouncements(data.announcements);
+      setGuestPrefs((prev) =>
+        saveGuestPreferences({
+          displayName: data.user.displayName || prev.displayName,
+          branch: data.user.branch || prev.branch,
+          semester: data.user.semester || prev.semester,
+          college: data.user.college ?? prev.college,
+          dailyStudyGoalHours: data.user.dailyStudyGoalHours || prev.dailyStudyGoalHours,
+        })
+      );
     } catch (err) {
-      console.error('Failed to hydrate StudySync user context:', err);
-      setAuthError(err instanceof Error ? err.message : 'Failed to connect to StudySync API.');
+      console.error('Failed to hydrate StudySync guest workspace:', err);
+      setWorkspaceError(
+        err instanceof Error ? err.message : 'Failed to connect to StudySync API.'
+      );
     } finally {
       setContextLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (user) {
-        await hydrateFromBackend();
-      } else {
-        setDbUser(null);
-        setEnrollments([]);
-        setSubjects([]);
-        setAnnouncements([]);
-      }
-    });
-    return unsubscribe;
-  }, [hydrateFromBackend]);
+    void hydrateWorkspace();
+  }, [hydrateWorkspace]);
 
-  const signInWithGoogle = async () => {
-    setAuthError(null);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
-    } catch (err) {
-      setAuthError(mapAuthError(err));
-      throw err;
-    }
-  };
-
-  const signInWithEmail = async (email: string, password: string) => {
-    setAuthError(null);
-    try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-    } catch (err) {
-      const msg = mapAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-  };
-
-  const registerWithEmail = async (input: {
+  const updateAccountProfile = async (input: {
     displayName: string;
-    email: string;
-    password: string;
+    photoURL?: string;
     branch: string;
     semester: string;
+    college: string;
+    dailyStudyGoalHours: number;
   }) => {
-    setAuthError(null);
-    try {
-      const cred = await createUserWithEmailAndPassword(
-        auth,
-        input.email.trim(),
-        input.password
-      );
-      await updateProfile(cred.user, { displayName: input.displayName.trim() });
-      // Ensure DB row is created and updated with branch/semester
-      await apiClient.getMe();
-      await apiClient.updateProfile({
-        displayName: input.displayName.trim(),
-        branch: input.branch.trim() || 'B.Tech CSE (Data Science)',
-        semester: input.semester || 'Semester 6',
-        college: 'Institute of Engineering & Technology',
-        dailyStudyGoalHours: 4,
-      });
-      await hydrateFromBackend();
-    } catch (err) {
-      const msg = mapAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
+    const cleanPhoto = sanitizeHttpsPhotoUrl(input.photoURL);
+    if (input.photoURL && input.photoURL.trim() && !cleanPhoto) {
+      throw new Error('Profile photo URL must start with https://');
     }
+
+    const updatedPrefs = saveGuestPreferences({
+      displayName: input.displayName.trim(),
+      photoURL: cleanPhoto,
+      branch: input.branch.trim(),
+      semester: input.semester.trim(),
+      college: input.college.trim(),
+      dailyStudyGoalHours: input.dailyStudyGoalHours,
+    });
+    setGuestPrefs(updatedPrefs);
+
+    await apiClient.updateProfile({
+      displayName: updatedPrefs.displayName,
+      branch: updatedPrefs.branch,
+      semester: updatedPrefs.semester,
+      college: updatedPrefs.college,
+      dailyStudyGoalHours: updatedPrefs.dailyStudyGoalHours,
+    });
+
+    await hydrateWorkspace();
   };
 
-  const logout = async () => {
-    setAuthError(null);
-    await signOut(auth);
-    setDbUser(null);
+  const updateSidebarPreference = useCallback((collapsed: boolean) => {
+    setGuestPrefs(saveGuestPreferences({ sidebarCollapsed: collapsed }));
+  }, []);
+
+  const recordModuleVisit = useCallback((routePath: string) => {
+    setGuestPrefs((prev) => {
+      const nextRecent = [
+        routePath,
+        ...prev.recentModules.filter((item) => item !== routePath),
+      ].slice(0, 8);
+      return saveGuestPreferences({
+        lastVisitedRoute: routePath,
+        recentModules: nextRecent,
+      });
+    });
+  }, []);
+
+  const resetGuestWorkspace = async () => {
+    const reset = resetGuestSession();
+    setGuestId(reset.guestId);
+    setGuestPrefs(reset.preferences);
+    setDbUser(buildInitialGuestUser(reset.guestId, reset.preferences));
+    setEnrollments([]);
+    setSubjects([]);
+    setAnnouncements([]);
+    await hydrateWorkspace();
   };
 
   const seedDemoWorkspace = async () => {
     await apiClient.seedDemo();
-    await hydrateFromBackend();
+    await hydrateWorkspace();
   };
 
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser,
-        authReady,
+        guestId,
+        guestPrefs,
+        isGuestMode: true,
         dbUser,
         enrollments,
         subjects,
         announcements,
         contextLoading,
-        authError,
-        clearAuthError: () => setAuthError(null),
-        signInWithGoogle,
-        signInWithEmail,
-        registerWithEmail,
-        logout,
-        refreshContext: hydrateFromBackend,
+        workspaceError,
+        updateAccountProfile,
+        updateSidebarPreference,
+        recordModuleVisit,
+        resetGuestWorkspace,
+        refreshContext: hydrateWorkspace,
         seedDemoWorkspace,
       }}
     >

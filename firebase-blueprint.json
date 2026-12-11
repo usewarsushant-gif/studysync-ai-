@@ -21,6 +21,17 @@
           "minLength": 3,
           "maxLength": 200
         },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^$|^https://.+$",
+          "description": "Profile photo HTTPS URL or empty string."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "faculty", "admin"],
+          "description": "Assigned role (student, faculty, or admin)."
+        },
         "branch": {
           "type": "string",
           "maxLength": 100
@@ -47,12 +58,16 @@
           "type": "string",
           "format": "date-time"
         },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "email", "branch", "semester", "dailyStudyGoalHours", "subjects", "createdAt", "updatedAt"]
+      "required": ["uid", "displayName", "email", "photoURL", "role", "branch", "semester", "dailyStudyGoalHours", "subjects", "createdAt", "lastLoginAt", "updatedAt"]
     },
     "TaskItem": {
       "title": "TaskItem",

@@ -1,30 +1,54 @@
 import React, { useEffect, useState } from 'react';
-import { BookMarked, Check, ExternalLink, Save, Trash2, UserCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  BookMarked,
+  Check,
+  ExternalLink,
+  Image as ImageIcon,
+  RotateCcw,
+  Save,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { sanitizeHttpsPhotoUrl } from '../lib/guestSession';
 import { apiClient } from '../services/apiClient';
 
 export function ProfilePage() {
-  const { dbUser, enrollments, subjects, refreshContext } = useAuth();
+  const {
+    guestId,
+    guestPrefs,
+    dbUser,
+    enrollments,
+    subjects,
+    refreshContext,
+    updateAccountProfile,
+    resetGuestWorkspace,
+  } = useAuth();
+
   const [displayName, setDisplayName] = useState('');
+  const [photoURL, setPhotoURL] = useState('');
   const [branch, setBranch] = useState('');
   const [semester, setSemester] = useState('');
   const [college, setCollege] = useState('');
   const [dailyGoal, setDailyGoal] = useState(4);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [newSubjectId, setNewSubjectId] = useState<number>(0);
   const [newExamDate, setNewExamDate] = useState('');
+  const [enrolling, setEnrolling] = useState(false);
 
   useEffect(() => {
-    if (dbUser) {
-      setDisplayName(dbUser.displayName);
-      setBranch(dbUser.branch);
-      setSemester(dbUser.semester);
-      setCollege(dbUser.college);
-      setDailyGoal(dbUser.dailyStudyGoalHours);
-    }
-  }, [dbUser]);
+    setDisplayName(dbUser?.displayName || guestPrefs.displayName);
+    setBranch(dbUser?.branch || guestPrefs.branch);
+    setSemester(dbUser?.semester || guestPrefs.semester);
+    setCollege(dbUser?.college ?? guestPrefs.college);
+    setDailyGoal(dbUser?.dailyStudyGoalHours || guestPrefs.dailyStudyGoalHours);
+    setPhotoURL(sanitizeHttpsPhotoUrl(guestPrefs.photoURL));
+  }, [dbUser, guestPrefs]);
 
   useEffect(() => {
     if (subjects.length > 0 && newSubjectId === 0) {
@@ -36,36 +60,80 @@ export function ProfilePage() {
     e.preventDefault();
     setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
+
+    if (displayName.trim().length < 2) {
+      setErrorMsg('Display name must be at least 2 characters.');
+      setSaving(false);
+      return;
+    }
+
     try {
-      await apiClient.updateProfile({
+      await updateAccountProfile({
         displayName,
+        photoURL,
         branch,
         semester,
         college,
         dailyStudyGoalHours: dailyGoal,
       });
-      await refreshContext();
-      setSavedMsg('Profile & daily study goal saved.');
+      setSavedMsg('Guest preferences saved locally and synced to your academic workspace.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save guest preferences.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleResetWorkspace = async () => {
+    setResetting(true);
+    setSavedMsg(null);
+    setErrorMsg(null);
+    try {
+      await resetGuestWorkspace();
+      setSavedMsg('Started a fresh Guest Workspace and cleared local preferences.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset guest workspace.');
+    } finally {
+      setResetting(false);
     }
   };
 
   const handleEnroll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSubjectId) return;
-    await apiClient.upsertEnrollment({
-      subjectId: newSubjectId,
-      examDate: newExamDate,
-    });
-    setNewExamDate('');
-    await refreshContext();
+    setEnrolling(true);
+    setErrorMsg(null);
+    try {
+      await apiClient.upsertEnrollment({
+        subjectId: newSubjectId,
+        examDate: newExamDate,
+      });
+      setNewExamDate('');
+      await refreshContext();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to enroll in subject.');
+    } finally {
+      setEnrolling(false);
+    }
   };
 
   const handleRemoveEnrollment = async (subjectId: number) => {
-    await apiClient.deleteEnrollment(subjectId);
-    await refreshContext();
+    setErrorMsg(null);
+    try {
+      await apiClient.deleteEnrollment(subjectId);
+      await refreshContext();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove subject enrollment.');
+    }
   };
+
+  const safeAvatarUrl = sanitizeHttpsPhotoUrl(photoURL);
+  const initials = (displayName || 'G')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -73,37 +141,66 @@ export function ProfilePage() {
         onSubmit={handleSaveProfile}
         className="lg:col-span-6 bg-[#111827] border border-slate-800/90 rounded-xl p-6 space-y-4"
       >
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <UserCheck className="w-4 h-4 text-blue-400" />
             <h2 className="font-display text-base font-semibold text-slate-100">
-              Academic Profile
+              Guest Profile &amp; Local Preferences
             </h2>
           </div>
-          <span className="text-xs text-violet-300 capitalize font-medium">
-            Role: {dbUser?.roleName}
-          </span>
+          <span className="text-xs text-blue-300 font-medium">Guest Mode Active</span>
+        </div>
+
+        <div className="p-3.5 rounded-lg bg-[#0A0F1E] border border-slate-800/90 flex items-center gap-4">
+          {safeAvatarUrl ? (
+            <img
+              src={safeAvatarUrl}
+              alt={displayName || 'Guest avatar'}
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border border-blue-500/40 shrink-0"
+            />
+          ) : (
+            <div className="w-12 h-12 rounded-full bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-sm font-semibold text-blue-300 shrink-0">
+              {initials || 'G'}
+            </div>
+          )}
+          <div className="min-w-0 flex-1 space-y-1 text-xs">
+            <p className="text-slate-200 font-medium truncate">
+              Workspace ID: <span className="font-mono text-slate-400">{guestId}</span>
+            </p>
+            <p className="text-[11px] text-slate-400">
+              Preferences persist in your browser&apos;s local storage and sync to your guest workspace.
+            </p>
+          </div>
         </div>
 
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Full Name</label>
+          <label className="block text-xs text-slate-400 mb-1">Display Name</label>
           <input
             type="text"
             required
+            maxLength={100}
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-sm text-slate-100"
+            className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-blue-500"
           />
         </div>
 
         <div>
-          <label className="block text-xs text-slate-400 mb-1">University Email</label>
-          <input
-            type="text"
-            disabled
-            value={dbUser?.email ?? ''}
-            className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E]/60 border border-slate-800 text-sm text-slate-400"
-          />
+          <label className="block text-xs text-slate-400 mb-1">
+            Avatar URL <span className="text-[11px] text-slate-500">(optional, https://)</span>
+          </label>
+          <div className="relative">
+            <ImageIcon className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="url"
+              maxLength={500}
+              value={photoURL}
+              onChange={(e) => setPhotoURL(e.target.value)}
+              placeholder="https://example.com/avatar.jpg"
+              className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -112,9 +209,10 @@ export function ProfilePage() {
             <input
               type="text"
               required
+              maxLength={100}
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100"
+              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
             />
           </div>
           <div>
@@ -122,9 +220,10 @@ export function ProfilePage() {
             <input
               type="text"
               required
+              maxLength={40}
               value={semester}
               onChange={(e) => setSemester(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100"
+              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
             />
           </div>
         </div>
@@ -134,9 +233,10 @@ export function ProfilePage() {
             <label className="block text-xs text-slate-400 mb-1">College / Institute</label>
             <input
               type="text"
+              maxLength={150}
               value={college}
               onChange={(e) => setCollege(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100"
+              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
             />
           </div>
           <div>
@@ -148,10 +248,17 @@ export function ProfilePage() {
               step={0.5}
               value={dailyGoal}
               onChange={(e) => setDailyGoal(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[#0A0F1E] border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-blue-500"
             />
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-900/70 text-xs text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         {savedMsg && (
           <p className="text-xs text-emerald-400 flex items-center gap-1.5">
@@ -160,24 +267,35 @@ export function ProfilePage() {
           </p>
         )}
 
-        <div className="flex items-center justify-between pt-2">
-          <a
-            href="/api/docs"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300"
-          >
-            <span>OpenAPI 3.0 Docs</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div className="flex items-center gap-3">
+            <a
+              href="/api/docs"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300"
+            >
+              <span>OpenAPI 3.0 Docs</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button
+              type="button"
+              disabled={resetting}
+              onClick={() => void handleResetWorkspace()}
+              className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-rose-300 disabled:opacity-60"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{resetting ? 'Resetting...' : 'New Guest Session'}</span>
+            </button>
+          </div>
 
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-60"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save Profile'}</span>
+            <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
           </button>
         </div>
       </form>
@@ -218,9 +336,10 @@ export function ProfilePage() {
           <div className="sm:col-span-2">
             <button
               type="submit"
-              className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
+              disabled={enrolling}
+              className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white disabled:opacity-60"
             >
-              Enroll
+              {enrolling ? '...' : 'Enroll'}
             </button>
           </div>
         </form>

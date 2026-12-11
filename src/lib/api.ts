@@ -1,35 +1,63 @@
-import { auth } from './firebase';
+import { getOrCreateGuestId, sanitizeHttpsPhotoUrl } from './guestSession';
 
-export async function authorizedFetch<T>(
-  url: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('You must be signed in to perform this action.');
+const viteEnv = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env ??
+  {}) as Record<string, string | undefined>;
+
+export const apiBaseUrl = (viteEnv.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/[\s,;{}]+$/g, '')
+  .replace(/^["'`]+|["'`]+$/g, '')
+  .replace(/\/+$/, '');
+
+export { sanitizeHttpsPhotoUrl };
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
   }
+}
 
-  const token = await user.getIdToken();
+export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
-  headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Guest-Id', getOrCreateGuestId());
 
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(url, {
+  const targetUrl = apiBaseUrl && url.startsWith('/') ? `${apiBaseUrl}${url}` : url;
+  const res = await fetch(targetUrl, {
     ...options,
     headers,
   });
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message =
-      typeof (payload as { error?: unknown }).error === 'string'
-        ? (payload as { error: string }).error
-        : `Request failed with status ${response.status}`;
-    throw new Error(message);
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text.trim()) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
   }
 
-  return payload as T;
+  if (!res.ok) {
+    const errMsg =
+      (parsed as { error?: string } | null)?.error || `Request failed (${res.status})`;
+    throw new ApiError(res.status, errMsg);
+  }
+
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new ApiError(
+      502,
+      'The AI service took too long or returned an unexpected response. Please retry.'
+    );
+  }
+
+  return parsed as T;
 }
+
+export const authFetch = apiFetch;
+export const authorizedFetch = apiFetch;
