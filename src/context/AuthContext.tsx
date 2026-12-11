@@ -149,7 +149,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const resetGuestWorkspace = async () => {
+    const prevGuestId = guestId;
     const reset = resetGuestSession();
+    const { clearGuestWorkspaceData } = await import('../lib/guestStore');
+    clearGuestWorkspaceData(prevGuestId);
     setGuestId(reset.guestId);
     setGuestPrefs(reset.preferences);
     setDbUser(buildInitialGuestUser(reset.guestId, reset.preferences));

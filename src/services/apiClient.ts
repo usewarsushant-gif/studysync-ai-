@@ -1,4 +1,5 @@
 import { authFetch } from '../lib/api';
+import { guestStore } from '../lib/guestStore';
 import type {
   AdaptiveAnalysisResult,
   AdminAutomationRunItem,
@@ -42,17 +43,51 @@ import type {
   WeeklyReportItem,
 } from '../types';
 
+let serverDbCheckPromise: Promise<boolean> | null = null;
+
+export async function isServerDatabaseConfigured(): Promise<boolean> {
+  if (!serverDbCheckPromise) {
+    serverDbCheckPromise = authFetch<{ databaseConfigured?: boolean }>('/api/health')
+      .then((res) => Boolean(res.databaseConfigured))
+      .catch(() => {
+        serverDbCheckPromise = null;
+        return false;
+      });
+  }
+  return serverDbCheckPromise;
+}
+
+export function resetServerDatabaseCheck(): void {
+  serverDbCheckPromise = null;
+}
+
+async function withStorageMode<T>(
+  serverFn: () => Promise<T>,
+  guestFn: () => Promise<T>
+): Promise<T> {
+  const useServerDb = await isServerDatabaseConfigured();
+  return useServerDb ? serverFn() : guestFn();
+}
+
 export const apiClient = {
   // Auth & User Context
   getMe: () =>
-    authFetch<{
-      user: DbUser;
-      enrollments: EnrollmentItem[];
-      subjects: SubjectItem[];
-      announcements: AnnouncementItem[];
-    }>('/api/auth/me'),
+    withStorageMode(
+      () =>
+        authFetch<{
+          user: DbUser;
+          enrollments: EnrollmentItem[];
+          subjects: SubjectItem[];
+          announcements: AnnouncementItem[];
+        }>('/api/auth/me'),
+      () => guestStore.getMe()
+    ),
 
-  seedDemo: () => authFetch<{ ok: boolean; message: string }>('/api/auth/seed-demo', { method: 'POST' }),
+  seedDemo: () =>
+    withStorageMode(
+      () => authFetch<{ ok: boolean; message: string }>('/api/auth/seed-demo', { method: 'POST' }),
+      () => guestStore.seedDemo()
+    ),
 
   updateProfile: (payload: {
     displayName: string;
@@ -61,38 +96,68 @@ export const apiClient = {
     college: string;
     dailyStudyGoalHours: number;
   }) =>
-    authFetch<{ user: DbUser }>('/api/users/profile', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ user: DbUser }>('/api/users/profile', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateProfile(payload)
+    ),
 
   upsertEnrollment: (payload: { subjectId: number; examDate: string; targetGrade?: string }) =>
-    authFetch<{ enrollment: unknown }>('/api/users/enrollments', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ enrollment: unknown }>('/api/users/enrollments', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.upsertEnrollment(payload)
+    ),
 
   deleteEnrollment: (subjectId: number) =>
-    authFetch<{ ok: boolean }>(`/api/users/enrollments/${subjectId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/users/enrollments/${subjectId}`, { method: 'DELETE' }),
+      () => guestStore.deleteEnrollment(subjectId)
+    ),
 
   // Documents & RAG
-  listDocuments: () => authFetch<{ documents: DocumentItem[] }>('/api/documents'),
+  listDocuments: () =>
+    withStorageMode(
+      () => authFetch<{ documents: DocumentItem[] }>('/api/documents'),
+      () => guestStore.listDocuments()
+    ),
 
   uploadDocument: (formData: FormData) =>
-    authFetch<{ document: DocumentItem; chunkCount: number }>('/api/documents/upload', {
-      method: 'POST',
-      body: formData,
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ document: DocumentItem; chunkCount: number }>('/api/documents/upload', {
+          method: 'POST',
+          body: formData,
+        }),
+      () => guestStore.uploadDocument(formData)
+    ),
 
   searchDocument: (documentId: number, query: string) =>
-    authFetch<{ matches: Array<{ chunkId: number; pageNumber: number; content: string }> }>(
-      `/api/documents/${documentId}/search?q=${encodeURIComponent(query)}`
+    withStorageMode(
+      () =>
+        authFetch<{ matches: Array<{ chunkId: number; pageNumber: number; content: string }> }>(
+          `/api/documents/${documentId}/search?q=${encodeURIComponent(query)}`
+        ),
+      () => guestStore.searchDocument(documentId, query)
     ),
 
   deleteDocument: (documentId: number) =>
-    authFetch<{ ok: boolean }>(`/api/documents/${documentId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/documents/${documentId}`, { method: 'DELETE' }),
+      () => guestStore.deleteDocument(documentId)
+    ),
 
-  listConversations: () => authFetch<{ conversations: ConversationItem[] }>('/api/ai/chat/conversations'),
+  listConversations: () =>
+    withStorageMode(
+      () => authFetch<{ conversations: ConversationItem[] }>('/api/ai/chat/conversations'),
+      () => guestStore.listConversations()
+    ),
 
   sendRagChat: (payload: {
     conversationId?: number | null;
@@ -100,28 +165,47 @@ export const apiClient = {
     subjectId?: number | null;
     question: string;
   }) =>
-    authFetch<{
-      conversationId: number;
-      message: ConversationItem['messages'][number];
-      followUpQuestions: string[];
-    }>('/api/ai/chat', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{
+          conversationId: number;
+          message: ConversationItem['messages'][number];
+          followUpQuestions: string[];
+        }>('/api/ai/chat', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.sendRagChat(payload)
+    ),
 
   deleteConversation: (conversationId: number) =>
-    authFetch<{ ok: boolean }>(`/api/ai/chat/${conversationId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/ai/chat/${conversationId}`, { method: 'DELETE' }),
+      () => guestStore.deleteConversation(conversationId)
+    ),
 
   // PDF Intelligence Summaries
-  listSummaries: () => authFetch<{ summaries: SummaryIntelligenceItem[] }>('/api/ai/summarize'),
+  listSummaries: () =>
+    withStorageMode(
+      () => authFetch<{ summaries: SummaryIntelligenceItem[] }>('/api/ai/summarize'),
+      () => guestStore.listSummaries()
+    ),
 
   generateSummary: (documentId: number) =>
-    authFetch<{ summary: SummaryIntelligenceItem }>(`/api/ai/summarize/${documentId}`, {
-      method: 'POST',
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ summary: SummaryIntelligenceItem }>(`/api/ai/summarize/${documentId}`, {
+          method: 'POST',
+        }),
+      () => guestStore.generateSummary(documentId)
+    ),
 
   // Quizzes
-  listQuizzes: () => authFetch<{ quizzes: QuizItem[] }>('/api/ai/quiz'),
+  listQuizzes: () =>
+    withStorageMode(
+      () => authFetch<{ quizzes: QuizItem[] }>('/api/ai/quiz'),
+      () => guestStore.listQuizzes()
+    ),
 
   generateQuiz: (payload: {
     subjectId?: number | null;
@@ -131,10 +215,14 @@ export const apiClient = {
     questionCount: number;
     timeLimitMinutes: number;
   }) =>
-    authFetch<{ quiz: QuizItem }>('/api/ai/quiz/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ quiz: QuizItem }>('/api/ai/quiz/generate', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.generateQuiz(payload)
+    ),
 
   submitQuiz: (
     attemptId: number,
@@ -143,19 +231,30 @@ export const apiClient = {
       timeTakenSeconds: number;
     }
   ) =>
-    authFetch<{ attempt: QuizAttemptItem; responses: QuizResponseItem[] }>(
-      `/api/ai/quiz/${attemptId}/submit`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
+    withStorageMode(
+      () =>
+        authFetch<{ attempt: QuizAttemptItem; responses: QuizResponseItem[] }>(
+          `/api/ai/quiz/${attemptId}/submit`,
+          {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          }
+        ),
+      () => guestStore.submitQuiz(attemptId, payload)
     ),
 
   deleteQuiz: (quizId: number) =>
-    authFetch<{ ok: boolean }>(`/api/ai/quiz/${quizId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/ai/quiz/${quizId}`, { method: 'DELETE' }),
+      () => guestStore.deleteQuiz(quizId)
+    ),
 
   // Study Plans
-  listStudyPlans: () => authFetch<{ studyPlans: StudyPlanItem[] }>('/api/study-plans'),
+  listStudyPlans: () =>
+    withStorageMode(
+      () => authFetch<{ studyPlans: StudyPlanItem[] }>('/api/study-plans'),
+      () => guestStore.listStudyPlans()
+    ),
 
   generateStudyPlan: (payload: {
     title: string;
@@ -169,10 +268,14 @@ export const apiClient = {
       pendingTopics?: string;
     }>;
   }) =>
-    authFetch<{ studyPlan: StudyPlanItem }>('/api/study-plans/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ studyPlan: StudyPlanItem }>('/api/study-plans/generate', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.generateStudyPlan(payload)
+    ),
 
   updateStudySession: (
     sessionId: number,
@@ -184,10 +287,14 @@ export const apiClient = {
       notes?: string;
     }
   ) =>
-    authFetch<{ session: StudySessionItem }>(`/api/study-plans/sessions/${sessionId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ session: StudySessionItem }>(`/api/study-plans/sessions/${sessionId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateStudySession(sessionId, payload)
+    ),
 
   addStudySession: (
     planId: number,
@@ -200,16 +307,27 @@ export const apiClient = {
       notes?: string;
     }
   ) =>
-    authFetch<{ session: StudySessionItem }>(`/api/study-plans/${planId}/sessions`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ session: StudySessionItem }>(`/api/study-plans/${planId}/sessions`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.addStudySession(planId, payload)
+    ),
 
   deleteStudyPlan: (planId: number) =>
-    authFetch<{ ok: boolean }>(`/api/study-plans/${planId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/study-plans/${planId}`, { method: 'DELETE' }),
+      () => guestStore.deleteStudyPlan(planId)
+    ),
 
   // Tasks & Assignments
-  listTasks: () => authFetch<{ tasks: TaskItem[] }>('/api/tasks'),
+  listTasks: () =>
+    withStorageMode(
+      () => authFetch<{ tasks: TaskItem[] }>('/api/tasks'),
+      () => guestStore.listTasks()
+    ),
 
   createTask: (payload: {
     title: string;
@@ -219,10 +337,14 @@ export const apiClient = {
     dueDate: string;
     priority: 'low' | 'medium' | 'high';
   }) =>
-    authFetch<{ task: TaskItem }>('/api/tasks', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ task: TaskItem }>('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.createTask(payload)
+    ),
 
   updateTask: (
     taskId: number,
@@ -235,42 +357,79 @@ export const apiClient = {
       status: 'pending' | 'completed';
     }>
   ) =>
-    authFetch<{ task: TaskItem }>(`/api/tasks/${taskId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ task: TaskItem }>(`/api/tasks/${taskId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateTask(taskId, payload)
+    ),
 
   deleteTask: (taskId: number) =>
-    authFetch<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
+      () => guestStore.deleteTask(taskId)
+    ),
 
-  listAssignments: () => authFetch<{ assignments: AssignmentItem[] }>('/api/assignments'),
+  listAssignments: () =>
+    withStorageMode(
+      () => authFetch<{ assignments: AssignmentItem[] }>('/api/assignments'),
+      () => guestStore.listAssignments()
+    ),
 
   // Analytics & Adaptive Engine
-  getAdaptiveAnalysis: () => authFetch<AdaptiveAnalysisResult>('/api/analytics/adaptive'),
+  getAdaptiveAnalysis: () =>
+    withStorageMode(
+      () => authFetch<AdaptiveAnalysisResult>('/api/analytics/adaptive'),
+      () => guestStore.getAdaptiveAnalysis()
+    ),
 
-  getAnalyticsOverview: () => authFetch<AnalyticsOverview>('/api/analytics/overview'),
+  getAnalyticsOverview: () =>
+    withStorageMode(
+      () => authFetch<AnalyticsOverview>('/api/analytics/overview'),
+      () => guestStore.getAnalyticsOverview()
+    ),
 
   logStudyHours: (payload: { subjectName: string; hours: number; notes?: string }) =>
-    authFetch<{ log: unknown }>('/api/analytics/log-study', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ log: unknown }>('/api/analytics/log-study', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.logStudyHours(payload)
+    ),
 
   // Notifications & Automation
-  listNotifications: () => authFetch<{ notifications: NotificationItem[] }>('/api/notifications'),
+  listNotifications: () =>
+    withStorageMode(
+      () => authFetch<{ notifications: NotificationItem[] }>('/api/notifications'),
+      () => guestStore.listNotifications()
+    ),
 
   markNotificationRead: (id: number) =>
-    authFetch<{ notification: NotificationItem }>(`/api/notifications/${id}/read`, {
-      method: 'PATCH',
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ notification: NotificationItem }>(`/api/notifications/${id}/read`, {
+          method: 'PATCH',
+        }),
+      () => guestStore.markNotificationRead(id)
+    ),
 
   markAllNotificationsRead: () =>
-    authFetch<{ ok: boolean }>('/api/notifications/mark-all-read', { method: 'POST' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>('/api/notifications/mark-all-read', { method: 'POST' }),
+      () => guestStore.markAllNotificationsRead()
+    ),
 
   runAutomation: () =>
-    authFetch<{ createdCount: number }>('/api/notifications/run-automation', { method: 'POST' }),
+    withStorageMode(
+      () => authFetch<{ createdCount: number }>('/api/notifications/run-automation', { method: 'POST' }),
+      () => guestStore.runAutomation()
+    ),
 
-  // Faculty Panel
+  // Faculty Panel (Requires server PostgreSQL & faculty role)
   getFacultyOverview: () => authFetch<FacultyOverview>('/api/faculty/overview'),
 
   createFacultyAssignment: (payload: {
@@ -302,7 +461,7 @@ export const apiClient = {
       body: formData,
     }),
 
-  // Admin Panel
+  // Admin Panel (Requires server PostgreSQL & admin role)
   getAdminOverview: () => authFetch<AdminOverview>('/api/admin/overview'),
 
   updateUserRole: (userId: number, roleName: UserRole) =>
@@ -336,7 +495,10 @@ export const apiClient = {
 
   // Intelligent Automation Engine
   getAutomationDashboard: () =>
-    authFetch<AutomationDashboardData>('/api/automation/dashboard'),
+    withStorageMode(
+      () => authFetch<AutomationDashboardData>('/api/automation/dashboard'),
+      () => guestStore.getAutomationDashboard()
+    ),
 
   createAutomationRule: (payload: {
     name: string;
@@ -349,10 +511,14 @@ export const apiClient = {
     scheduleCron?: string;
     enabled?: boolean;
   }) =>
-    authFetch<{ rule: AutomationRuleItem }>('/api/automation/rules', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ rule: AutomationRuleItem }>('/api/automation/rules', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.createAutomationRule(payload)
+    ),
 
   updateAutomationRule: (
     ruleId: number,
@@ -363,23 +529,38 @@ export const apiClient = {
       conditionValue: string;
     }>
   ) =>
-    authFetch<{ rule: AutomationRuleItem }>(`/api/automation/rules/${ruleId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ rule: AutomationRuleItem }>(`/api/automation/rules/${ruleId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateAutomationRule(ruleId, payload)
+    ),
 
   deleteAutomationRule: (ruleId: number) =>
-    authFetch<{ ok: boolean }>(`/api/automation/rules/${ruleId}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/automation/rules/${ruleId}`, { method: 'DELETE' }),
+      () => guestStore.deleteAutomationRule(ruleId)
+    ),
 
   executeAutomationRule: (ruleId: number) =>
-    authFetch<{
-      result: { executed: number; completed: number; failed: number; skipped: number };
-    }>(`/api/automation/rules/${ruleId}/execute`, { method: 'POST' }),
+    withStorageMode(
+      () =>
+        authFetch<{
+          result: { executed: number; completed: number; failed: number; skipped: number };
+        }>(`/api/automation/rules/${ruleId}/execute`, { method: 'POST' }),
+      () => guestStore.executeAutomationRule(ruleId)
+    ),
 
   runAutomationCycle: () =>
-    authFetch<{ executed: number; completed: number; failed: number; skipped: number }>(
-      '/api/automation/run-cycle',
-      { method: 'POST' }
+    withStorageMode(
+      () =>
+        authFetch<{ executed: number; completed: number; failed: number; skipped: number }>(
+          '/api/automation/run-cycle',
+          { method: 'POST' }
+        ),
+      () => guestStore.runAutomationCycle()
     ),
 
   updateAutomationPreferences: (
@@ -395,44 +576,68 @@ export const apiClient = {
       attendanceThreshold: number;
     }>
   ) =>
-    authFetch<{ preferences: AutomationPreferencesItem }>('/api/automation/preferences', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ preferences: AutomationPreferencesItem }>('/api/automation/preferences', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateAutomationPreferences(payload)
+    ),
 
   generateWeeklyReport: () =>
-    authFetch<{ report: WeeklyReportItem }>('/api/automation/reports/generate', {
-      method: 'POST',
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ report: WeeklyReportItem }>('/api/automation/reports/generate', {
+          method: 'POST',
+        }),
+      () => guestStore.generateWeeklyReport()
+    ),
 
   recalculateStudySchedule: () =>
-    authFetch<{ studyPlanId: number; sessionCount: number; title: string }>(
-      '/api/automation/schedules/recalculate',
-      { method: 'POST' }
+    withStorageMode(
+      () =>
+        authFetch<{ studyPlanId: number; sessionCount: number; title: string }>(
+          '/api/automation/schedules/recalculate',
+          { method: 'POST' }
+        ),
+      () => guestStore.recalculateStudySchedule()
     ),
 
   generateWeakTopicQuiz: () =>
-    authFetch<{ quizId: number; subjectName: string; topic: string; questionCount: number }>(
-      '/api/automation/quizzes/generate-weak',
-      { method: 'POST' }
+    withStorageMode(
+      () =>
+        authFetch<{ quizId: number; subjectName: string; topic: string; questionCount: number }>(
+          '/api/automation/quizzes/generate-weak',
+          { method: 'POST' }
+        ),
+      () => guestStore.generateWeakTopicQuiz()
     ),
 
   updateRevisionStatus: (
     id: number,
     status: 'pending' | 'in_progress' | 'completed'
   ) =>
-    authFetch<{ revision: RevisionQueueItem }>(`/api/automation/revisions/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ revision: RevisionQueueItem }>(`/api/automation/revisions/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        }),
+      () => guestStore.updateRevisionStatus(id, status)
+    ),
 
   getAdminAutomationRuns: () =>
     authFetch<{ runs: AdminAutomationRunItem[] }>('/api/automation/admin/runs'),
 
   // Module 1: AI Coding Assistant
   getCodingOverview: () =>
-    authFetch<{ sessions: CodingSessionItem[]; questions: CodingQuestionItem[] }>(
-      '/api/coding/overview'
+    withStorageMode(
+      () =>
+        authFetch<{ sessions: CodingSessionItem[]; questions: CodingQuestionItem[] }>(
+          '/api/coding/overview'
+        ),
+      () => guestStore.getCodingOverview()
     ),
 
   analyzeCode: (payload: {
@@ -442,34 +647,56 @@ export const apiClient = {
     codeSnippet?: string;
     prompt?: string;
   }) =>
-    authFetch<{ session: CodingSessionItem }>('/api/coding/analyze', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ session: CodingSessionItem }>('/api/coding/analyze', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.analyzeCode(payload)
+    ),
 
   generateCodingPractice: (payload: {
     language: CodingLanguage;
     topic: string;
     difficulty: 'easy' | 'medium' | 'hard';
   }) =>
-    authFetch<{ question: CodingQuestionItem }>('/api/coding/practice/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ question: CodingQuestionItem }>('/api/coding/practice/generate', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.generateCodingPractice(payload)
+    ),
 
   toggleCodingPracticeComplete: (id: number) =>
-    authFetch<{ question: CodingQuestionItem }>(`/api/coding/practice/${id}/complete`, {
-      method: 'PATCH',
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ question: CodingQuestionItem }>(`/api/coding/practice/${id}/complete`, {
+          method: 'PATCH',
+        }),
+      () => guestStore.toggleCodingPracticeComplete(id)
+    ),
 
   deleteCodingSession: (id: number) =>
-    authFetch<{ ok: boolean }>(`/api/coding/sessions/${id}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/coding/sessions/${id}`, { method: 'DELETE' }),
+      () => guestStore.deleteCodingSession(id)
+    ),
 
   deleteCodingPractice: (id: number) =>
-    authFetch<{ ok: boolean }>(`/api/coding/practice/${id}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/coding/practice/${id}`, { method: 'DELETE' }),
+      () => guestStore.deleteCodingPractice(id)
+    ),
 
   // Module 4: AI Voice Assistant
-  getVoiceLogs: () => authFetch<{ logs: VoiceLogItem[] }>('/api/voice/logs'),
+  getVoiceLogs: () =>
+    withStorageMode(
+      () => authFetch<{ logs: VoiceLogItem[] }>('/api/voice/logs'),
+      () => guestStore.getVoiceLogs()
+    ),
 
   askVoiceAssistant: (payload: {
     transcript: string;
@@ -477,40 +704,60 @@ export const apiClient = {
     ttsUsed: boolean;
     subjectName?: string;
   }) =>
-    authFetch<{ log: VoiceLogItem }>('/api/voice/ask', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ log: VoiceLogItem }>('/api/voice/ask', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.askVoiceAssistant(payload)
+    ),
 
   // Module 2: AI Career & Resume Assistant
   getCareerOverview: () =>
-    authFetch<{ profile: CareerProfileItem; resumes: ResumeAnalysisItem[] }>('/api/career/overview'),
+    withStorageMode(
+      () =>
+        authFetch<{ profile: CareerProfileItem; resumes: ResumeAnalysisItem[] }>('/api/career/overview'),
+      () => guestStore.getCareerOverview()
+    ),
 
   uploadResume: (formData: FormData) =>
-    authFetch<{ resume: ResumeAnalysisItem }>('/api/career/resume/upload', {
-      method: 'POST',
-      body: formData,
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ resume: ResumeAnalysisItem }>('/api/career/resume/upload', {
+          method: 'POST',
+          body: formData,
+        }),
+      () => guestStore.uploadResume(formData)
+    ),
 
   generateCareerRoadmap: (payload: {
     targetRole: string;
     careerInterests: string[];
     currentSkills: string[];
   }) =>
-    authFetch<{ profile: CareerProfileItem }>('/api/career/roadmap', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ profile: CareerProfileItem }>('/api/career/roadmap', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.generateCareerRoadmap(payload)
+    ),
 
   // Module 3: Smart Attendance Management
   getAttendanceOverview: () =>
-    authFetch<{
-      subjects: AttendanceSubjectItem[];
-      records: AttendanceRecordItem[];
-      overallPercentage: number;
-      shortageCount: number;
-      attendanceThreshold: number;
-    }>('/api/attendance/overview'),
+    withStorageMode(
+      () =>
+        authFetch<{
+          subjects: AttendanceSubjectItem[];
+          records: AttendanceRecordItem[];
+          overallPercentage: number;
+          shortageCount: number;
+          attendanceThreshold: number;
+        }>('/api/attendance/overview'),
+      () => guestStore.getAttendanceOverview()
+    ),
 
   createAttendanceSubject: (payload: {
     code: string;
@@ -518,10 +765,14 @@ export const apiClient = {
     subjectId?: number | null;
     targetPercentage: number;
   }) =>
-    authFetch<{ subject: AttendanceSubjectItem }>('/api/attendance/subjects', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ subject: AttendanceSubjectItem }>('/api/attendance/subjects', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.createAttendanceSubject(payload)
+    ),
 
   createAttendanceRecord: (payload: {
     attendanceSubjectId: number;
@@ -530,10 +781,14 @@ export const apiClient = {
     sourceType?: 'manual' | 'verified';
     notes?: string;
   }) =>
-    authFetch<{ record: AttendanceRecordItem; stats: unknown }>('/api/attendance/records', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ record: AttendanceRecordItem; stats: unknown }>('/api/attendance/records', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.createAttendanceRecord(payload)
+    ),
 
   updateAttendanceRecord: (
     id: number,
@@ -544,33 +799,55 @@ export const apiClient = {
       notes: string;
     }>
   ) =>
-    authFetch<{ record: AttendanceRecordItem }>(`/api/attendance/records/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ record: AttendanceRecordItem }>(`/api/attendance/records/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.updateAttendanceRecord(id, payload)
+    ),
 
   deleteAttendanceSubject: (id: number) =>
-    authFetch<{ ok: boolean }>(`/api/attendance/subjects/${id}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/attendance/subjects/${id}`, { method: 'DELETE' }),
+      () => guestStore.deleteAttendanceSubject(id)
+    ),
 
   deleteAttendanceRecord: (id: number) =>
-    authFetch<{ ok: boolean }>(`/api/attendance/records/${id}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/attendance/records/${id}`, { method: 'DELETE' }),
+      () => guestStore.deleteAttendanceRecord(id)
+    ),
 
   // Module 5: Gamification & Student Engagement
-  getGamificationOverview: () => authFetch<GamificationOverview>('/api/gamification/overview'),
+  getGamificationOverview: () =>
+    withStorageMode(
+      () => authFetch<GamificationOverview>('/api/gamification/overview'),
+      () => guestStore.getGamificationOverview()
+    ),
 
   updateWeeklyGoal: (weeklyGoalPoints: number) =>
-    authFetch<{ streak: GamificationOverview['streak'] }>('/api/gamification/weekly-goal', {
-      method: 'PATCH',
-      body: JSON.stringify({ weeklyGoalPoints }),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ streak: GamificationOverview['streak'] }>('/api/gamification/weekly-goal', {
+          method: 'PATCH',
+          body: JSON.stringify({ weeklyGoalPoints }),
+        }),
+      () => guestStore.updateWeeklyGoal(weeklyGoalPoints)
+    ),
 
   // Module 6: AI Exam Preparation Mode
   getExamPrepOverview: () =>
-    authFetch<{
-      syllabi: ExamSyllabusItem[];
-      mockTests: MockTestItem[];
-      attempts: MockTestAttemptItem[];
-    }>('/api/exam-prep/overview'),
+    withStorageMode(
+      () =>
+        authFetch<{
+          syllabi: ExamSyllabusItem[];
+          mockTests: MockTestItem[];
+          attempts: MockTestAttemptItem[];
+        }>('/api/exam-prep/overview'),
+      () => guestStore.getExamPrepOverview()
+    ),
 
   createExamSyllabus: (payload: {
     subjectId?: number | null;
@@ -579,10 +856,14 @@ export const apiClient = {
     targetScore: number;
     topicsRaw: string;
   }) =>
-    authFetch<{ syllabus: ExamSyllabusItem }>('/api/exam-prep/syllabi', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ syllabus: ExamSyllabusItem }>('/api/exam-prep/syllabi', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.createExamSyllabus(payload)
+    ),
 
   updateExamTopic: (
     id: number,
@@ -592,28 +873,40 @@ export const apiClient = {
       weightage: 'low' | 'medium' | 'high';
     }>
   ) =>
-    authFetch<{ topic: ExamTopicItem; syllabus: ExamSyllabusItem }>(
-      `/api/exam-prep/topics/${id}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      }
+    withStorageMode(
+      () =>
+        authFetch<{ topic: ExamTopicItem; syllabus: ExamSyllabusItem }>(
+          `/api/exam-prep/topics/${id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          }
+        ),
+      () => guestStore.updateExamTopic(id, payload)
     ),
 
   generateExamAiPlan: (syllabusId: number) =>
-    authFetch<{ syllabus: ExamSyllabusItem }>(`/api/exam-prep/syllabi/${syllabusId}/ai-plan`, {
-      method: 'POST',
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ syllabus: ExamSyllabusItem }>(`/api/exam-prep/syllabi/${syllabusId}/ai-plan`, {
+          method: 'POST',
+        }),
+      () => guestStore.generateExamAiPlan(syllabusId)
+    ),
 
   generateMockTest: (payload: {
     syllabusId: number;
     questionCount: number;
     durationMinutes: number;
   }) =>
-    authFetch<{ mockTest: MockTestItem }>('/api/exam-prep/mock-tests/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    withStorageMode(
+      () =>
+        authFetch<{ mockTest: MockTestItem }>('/api/exam-prep/mock-tests/generate', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => guestStore.generateMockTest(payload)
+    ),
 
   submitMockTest: (
     mockTestId: number,
@@ -622,14 +915,21 @@ export const apiClient = {
       timeTakenSeconds: number;
     }
   ) =>
-    authFetch<{ attempt: MockTestAttemptItem }>(
-      `/api/exam-prep/mock-tests/${mockTestId}/submit`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
+    withStorageMode(
+      () =>
+        authFetch<{ attempt: MockTestAttemptItem }>(
+          `/api/exam-prep/mock-tests/${mockTestId}/submit`,
+          {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          }
+        ),
+      () => guestStore.submitMockTest(mockTestId, payload)
     ),
 
   deleteExamSyllabus: (id: number) =>
-    authFetch<{ ok: boolean }>(`/api/exam-prep/syllabi/${id}`, { method: 'DELETE' }),
+    withStorageMode(
+      () => authFetch<{ ok: boolean }>(`/api/exam-prep/syllabi/${id}`, { method: 'DELETE' }),
+      () => guestStore.deleteExamSyllabus(id)
+    ),
 };

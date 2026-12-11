@@ -510,4 +510,208 @@ test('Vercel api/index handler restores __path rewrite and serves Guest Mode 0-d
   }
 });
 
+test('/api/health reports databaseConfigured=false without SQL env and /api/guest-ai validates payloads without 503', async () => {
+  const { createApiApp } = await import('../app.ts');
+  const http = await import('node:http');
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevSqlHost = process.env.SQL_HOST;
+  delete process.env.DATABASE_URL;
+  delete process.env.SQL_HOST;
+
+  const app = createApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address() as { port: number };
+    const healthRes = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as { status: string; databaseConfigured: boolean };
+    assert.equal(healthJson.status, 'ok');
+    assert.equal(healthJson.databaseConfigured, false);
+
+    // Invalid payload triggers Zod 400 validation rather than 404 or 503 DB-not-configured
+    const badQuizRes = await fetch(`http://127.0.0.1:${addr.port}/api/guest-ai/quiz/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subjectName: '', topic: '' }),
+    });
+    assert.equal(badQuizRes.status, 400);
+
+    const badCodingRes = await fetch(`http://127.0.0.1:${addr.port}/api/guest-ai/coding/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language: 'invalid_lang', mode: 'explain' }),
+    });
+    assert.equal(badCodingRes.status, 400);
+  } finally {
+    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    if (prevSqlHost !== undefined) process.env.SQL_HOST = prevSqlHost;
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Guest browser storage persists profile, tasks, study plans, automation preferences, attendance, and analytics across simulated page refresh', async () => {
+  const { createApiApp } = await import('../app.ts');
+  const http = await import('node:http');
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevSqlHost = process.env.SQL_HOST;
+  delete process.env.DATABASE_URL;
+  delete process.env.SQL_HOST;
+
+  const app = createApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  // Install a clean localStorage shim simulating browser storage across page reloads
+  const backingStore = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem(key: string) {
+      return backingStore.has(key) ? backingStore.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      backingStore.set(key, String(value));
+    },
+    removeItem(key: string) {
+      backingStore.delete(key);
+    },
+    clear() {
+      backingStore.clear();
+    },
+  };
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const origFetch = globalThis.fetch;
+  (globalThis as { window: unknown }).window = {
+    localStorage: mockLocalStorage,
+  };
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (typeof input === 'string' && input.startsWith('/')) {
+      return origFetch(`${baseUrl}${input}`, init);
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const { guestStore, clearGuestWorkspaceData } = await import('../../src/lib/guestStore.ts');
+    const { getOrCreateGuestId } = await import('../../src/lib/guestSession.ts');
+    const guestId = getOrCreateGuestId();
+
+    // 1. Save preferences / profile
+    await guestStore.updateProfile({
+      displayName: 'Aarav Sharma',
+      branch: 'B.Tech CSE (Data Science)',
+      semester: 'Semester 6',
+      college: 'IET Lucknow',
+      dailyStudyGoalHours: 5.5,
+    });
+
+    // 2. Save task + mark completed
+    const createdTask = await guestStore.createTask({
+      title: 'Revise B+ Trees & Indexing',
+      subjectName: 'Database Management Systems',
+      description: 'Practice insertion and node split examples',
+      dueDate: '2026-12-25',
+      priority: 'high',
+    });
+    await guestStore.updateTask(createdTask.task.id, { status: 'completed' });
+
+    // 3. Generate adaptive study schedule (hits /api/guest-ai/study-plan/generate) + add & complete a session
+    const schedule = await guestStore.recalculateStudySchedule();
+    assert.ok(schedule.studyPlanId > 0);
+    const addedSession = await guestStore.addStudySession(schedule.studyPlanId, {
+      subjectName: 'Operating Systems',
+      dayLabel: 'Today',
+      sessionDate: '2026-12-12',
+      topic: 'Banker Algorithm',
+      durationHours: 2,
+      notes: 'Safe state detection drill',
+    });
+    await guestStore.updateStudySession(addedSession.session.id, {
+      completed: true,
+      actualHours: 2,
+    });
+
+    // 4. Update automation preferences & attendance
+    await guestStore.updateAutomationPreferences({
+      weakTopicThreshold: 65,
+      attendanceThreshold: 80,
+      customReminderDays: 4,
+    });
+    const attSub = await guestStore.createAttendanceSubject({
+      code: 'CS302',
+      name: 'Operating Systems',
+      targetPercentage: 75,
+    });
+    await guestStore.createAttendanceRecord({
+      attendanceSubjectId: attSub.subject.id,
+      sessionDate: '2026-12-11',
+      status: 'present',
+    });
+
+    // 5. Simulate page refresh: snapshot serialized localStorage strings and reconstruct from scratch
+    const snapshot = Array.from(backingStore.entries());
+    assert.ok(snapshot.length >= 2, 'Guest preferences and workspace JSON must exist in localStorage');
+    backingStore.clear();
+    for (const [k, v] of snapshot) {
+      backingStore.set(k, v);
+    }
+
+    // Retrieve all data after simulated refresh
+    const me = await guestStore.getMe();
+    assert.equal(me.user.displayName, 'Aarav Sharma');
+    assert.equal(me.user.dailyStudyGoalHours, 5.5);
+
+    const tasksRes = await guestStore.listTasks();
+    assert.equal(tasksRes.tasks.length, 1);
+    assert.equal(tasksRes.tasks[0].title, 'Revise B+ Trees & Indexing');
+    assert.equal(tasksRes.tasks[0].status, 'completed');
+
+    const plansRes = await guestStore.listStudyPlans();
+    assert.equal(plansRes.studyPlans.length, 1);
+    const persistedSession = plansRes.studyPlans[0].sessions.find(
+      (s) => s.topic === 'Banker Algorithm'
+    );
+    assert.ok(persistedSession);
+    assert.equal(persistedSession.completed, true);
+
+    const autoDash = await guestStore.getAutomationDashboard();
+    assert.equal(autoDash.preferences.weakTopicThreshold, 65);
+    assert.equal(autoDash.preferences.attendanceThreshold, 80);
+    assert.equal(autoDash.preferences.customReminderDays, 4);
+
+    const attOverview = await guestStore.getAttendanceOverview();
+    assert.equal(attOverview.subjects.length, 1);
+    assert.equal(attOverview.overallPercentage, 100);
+
+    const analytics = await guestStore.getAnalyticsOverview();
+    assert.equal(analytics.kpis.completedTasks, 1);
+    assert.equal(analytics.kpis.weeklyStudyHours, 2);
+
+    const gamification = await guestStore.getGamificationOverview();
+    assert.ok(gamification.streak.totalPoints >= 35);
+
+    // 6. Verify clearGuestWorkspaceData wipes workspace state cleanly
+    await clearGuestWorkspaceData(guestId);
+    const resetTasks = await guestStore.listTasks();
+    assert.equal(resetTasks.tasks.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = prevWindow;
+    }
+    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    if (prevSqlHost !== undefined) process.env.SQL_HOST = prevSqlHost;
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+
 

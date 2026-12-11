@@ -13,12 +13,14 @@ import careerAndAttendanceRouter from './routes/careerAndAttendance.ts';
 import gamificationAndExamRouter from './routes/gamificationAndExam.ts';
 import learningTwinRouter from './routes/learningTwin.ts';
 import docsRouter from './routes/docs.ts';
+import guestAiRouter from './routes/guestAi.ts';
+import { isDatabaseConfigured } from '../src/db/index.ts';
 
 export function createApiApp(): Express {
   const app = express();
 
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // Public endpoints
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -26,11 +28,13 @@ export function createApiApp(): Express {
       status: 'ok',
       service: 'StudySync AI API',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      databaseConfigured: isDatabaseConfigured(),
       timestamp: new Date().toISOString(),
     });
   });
 
   app.use('/api', docsRouter);
+  app.use('/api/guest-ai', guestAiRouter);
 
   // Guest Workspace & Rate-Limited REST API routes
   app.use('/api', requireAuth, rateLimit(120, 60_000), authAndUsersRouter);
