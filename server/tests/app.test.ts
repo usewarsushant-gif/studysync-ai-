@@ -436,3 +436,28 @@ test('Guest session helpers validate guest IDs and block unsafe avatar URLs', ()
   assert.equal(sanitizeHttpsPhotoUrl('javascript:alert(1)'), '');
   assert.equal(sanitizeHttpsPhotoUrl('http://insecure.example.com/a.png'), '');
 });
+
+test('Shared createApiApp handles /api/health and returns JSON 404 for unknown API routes', async () => {
+  const { createApiApp } = await import('../app.ts');
+  const http = await import('node:http');
+  const app = createApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address() as { port: number };
+    const healthRes = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as { status: string };
+    assert.equal(healthJson.status, 'ok');
+
+    const missingRes = await fetch(`http://127.0.0.1:${addr.port}/api/does-not-exist`);
+    assert.equal(missingRes.status, 404);
+    const missingJson = (await missingRes.json()) as { error: string };
+    assert.equal(missingJson.error, 'API endpoint not found.');
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
