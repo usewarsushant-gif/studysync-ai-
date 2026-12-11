@@ -1,0 +1,6 @@
+{
+  "name": "ScholarPulse — AI Student Productivity & Learning Assistant",
+  "description": "Full-stack AI-powered student productivity platform with study planning, doubt solving, PDF summarization, smart quizzes, task management, and progress analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
