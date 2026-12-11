@@ -33,8 +33,105 @@ import { runAutomationForUser } from '../workers/automationScheduler.ts';
 
 const router = Router();
 
+function buildDefaultWeeklyStudy(): Array<{ date: string; day: string; hours: number }> {
+  const weeklyStudy: Array<{ date: string; day: string; hours: number }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    weeklyStudy.push({
+      date: d.toISOString().slice(0, 10),
+      day: d.toLocaleDateString('en-US', { weekday: 'short' }),
+      hours: 0,
+    });
+  }
+  return weeklyStudy;
+}
+
+export function buildDefaultAdaptiveAnalysis() {
+  return {
+    formula:
+      'PriorityScore = 0.50 × (100 - AvgQuizScore) + 0.25 × DifficultyWeight + 0.15 × PendingTaskRatio + 0.10 × ExamUrgency',
+    weights: {
+      quizDeficit: 0.5,
+      difficulty: 0.25,
+      pendingTaskRatio: 0.15,
+      examProximity: 0.1,
+    },
+    overallMeanScore: 0,
+    subjectRankings: [],
+    weakTopics: [],
+    recommendations: [],
+    revisionSuggestions: [
+      'Complete at least one quiz or add subjects to generate adaptive study recommendations.',
+    ],
+  };
+}
+
+export function buildDefaultAnalyticsOverview() {
+  return {
+    kpis: {
+      totalSubjects: 0,
+      totalDocuments: 0,
+      pendingTasks: 0,
+      completedTasks: 0,
+      weeklyStudyHours: 0,
+      avgQuizScore: 0,
+      completedQuizzes: 0,
+    },
+    weeklyStudy: buildDefaultWeeklyStudy(),
+    quizTrend: [],
+    taskBreakdown: [
+      { name: 'Completed', value: 0 },
+      { name: 'Pending', value: 0 },
+    ],
+    subjectPerformance: [],
+    recentActivities: [],
+    adaptive: buildDefaultAdaptiveAnalysis(),
+    attendance: {
+      avgPercentage: 0,
+      totalSubjects: 0,
+      shortageSubjectsCount: 0,
+      subjectSummaries: [],
+    },
+    gamification: {
+      totalPoints: 0,
+      level: 1,
+      currentStreak: 0,
+      longestStreak: 0,
+      weeklyPoints: 0,
+      weeklyGoalPoints: 250,
+      badgesUnlockedCount: 0,
+      totalBadgesCount: 8,
+    },
+    career: {
+      targetRole: 'Not set yet',
+      matchScore: 0,
+      skillsCount: 0,
+      missingSkillsCount: 0,
+      resumesCount: 0,
+    },
+    coding: {
+      sessionsCount: 0,
+      practiceTotal: 0,
+      practiceSolved: 0,
+      recentLanguage: null,
+    },
+    examPrep: {
+      syllabiCount: 0,
+      avgReadinessScore: 0,
+      nearestExam: null,
+    },
+    recentAutomationRuns: [],
+  };
+}
+
 // --- Tasks & Assignments ---
 router.get('/tasks', async (req: AuthRequest, res: Response) => {
+  if (req.user!.id <= 0) {
+    res.json({ tasks: [] });
+    return;
+  }
+
   try {
     const rows = await db
       .select()
@@ -45,7 +142,7 @@ router.get('/tasks', async (req: AuthRequest, res: Response) => {
     res.json({ tasks: rows });
   } catch (error) {
     console.error('List tasks failed:', error);
-    res.status(500).json({ error: 'Failed to load tasks.' });
+    res.json({ tasks: [] });
   }
 });
 
@@ -166,7 +263,12 @@ router.delete('/tasks/:id', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.get('/assignments', async (_req: AuthRequest, res: Response) => {
+router.get('/assignments', async (req: AuthRequest, res: Response) => {
+  if (req.user!.id <= 0) {
+    res.json({ assignments: [] });
+    return;
+  }
+
   try {
     const rows = await db
       .select({
@@ -188,23 +290,32 @@ router.get('/assignments', async (_req: AuthRequest, res: Response) => {
     res.json({ assignments: rows });
   } catch (error) {
     console.error('List assignments failed:', error);
-    res.status(500).json({ error: 'Failed to load assignments.' });
+    res.json({ assignments: [] });
   }
 });
 
 // --- Analytics & Adaptive Engine ---
 router.get('/analytics/adaptive', async (req: AuthRequest, res: Response) => {
+  if (req.user!.id <= 0) {
+    res.json(buildDefaultAdaptiveAnalysis());
+    return;
+  }
+
   try {
     const analysis = await computeAdaptiveAnalysis(req.user!.id);
     res.json(analysis);
   } catch (error) {
     console.error('Adaptive analysis failed:', error);
-    res.status(500).json({ error: 'Failed to compute adaptive learning analysis.' });
+    res.json(buildDefaultAdaptiveAnalysis());
   }
 });
 
 router.get('/analytics/overview', async (req: AuthRequest, res: Response) => {
   const userId = req.user!.id;
+  if (userId <= 0) {
+    res.json(buildDefaultAnalyticsOverview());
+    return;
+  }
   try {
     const [
       enrollments,
@@ -421,7 +532,7 @@ router.get('/analytics/overview', async (req: AuthRequest, res: Response) => {
     });
   } catch (error) {
     console.error('Analytics overview failed:', error);
-    res.status(500).json({ error: 'Failed to load analytics overview.' });
+    res.json(buildDefaultAnalyticsOverview());
   }
 });
 
@@ -461,6 +572,11 @@ router.post('/analytics/log-study', async (req: AuthRequest, res: Response) => {
 
 // --- Notifications & Automation ---
 router.get('/notifications', async (req: AuthRequest, res: Response) => {
+  if (req.user!.id <= 0) {
+    res.json({ notifications: [] });
+    return;
+  }
+
   try {
     const rows = await db
       .select()
@@ -472,7 +588,7 @@ router.get('/notifications', async (req: AuthRequest, res: Response) => {
     res.json({ notifications: rows });
   } catch (error) {
     console.error('List notifications failed:', error);
-    res.status(500).json({ error: 'Failed to load notifications.' });
+    res.json({ notifications: [] });
   }
 });
 

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../../src/db/index.ts';
+import { db, isDatabaseConfigured } from '../../src/db/index.ts';
 import { roles, users } from '../../src/db/schema.ts';
 
 export type UserRole = 'student' | 'faculty' | 'admin';
@@ -28,6 +28,22 @@ const GUEST_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 export const DEFAULT_GUEST_UID = 'guest_workspace_default';
 
 let rolesBootstrapped = false;
+
+export function buildFallbackGuestUser(guestUid: string): DbUserContext {
+  return {
+    id: 0,
+    uid: guestUid,
+    email: `${guestUid}@studysync.local`,
+    displayName: 'Guest Student',
+    roleName: 'student',
+    branch: 'B.Tech CSE (Data Science)',
+    semester: 'Semester 6',
+    college: 'StudySync Guest Workspace',
+    dailyStudyGoalHours: 4,
+    isActive: true,
+    seededDemo: false,
+  };
+}
 
 export function resolveGuestUidFromHeader(rawHeader: string | string[] | undefined): string {
   const candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -80,6 +96,18 @@ export async function requireAuth(
 ): Promise<void> {
   const guestUid = resolveGuestUidFromHeader(req.headers['x-guest-id']);
 
+  if (!isDatabaseConfigured()) {
+    if (req.method === 'GET') {
+      req.user = buildFallbackGuestUser(guestUid);
+      next();
+      return;
+    }
+    res.status(503).json({
+      error: 'Database is not configured. Set DATABASE_URL or SQL_HOST to save changes.',
+    });
+    return;
+  }
+
   try {
     const roleMap = rolesBootstrapped ? null : await ensureDefaultRoles();
     const existingRows = await db.select().from(users).where(eq(users.uid, guestUid));
@@ -125,6 +153,11 @@ export async function requireAuth(
     next();
   } catch (err) {
     console.error('Guest workspace resolution error:', err);
+    if (req.method === 'GET') {
+      req.user = buildFallbackGuestUser(guestUid);
+      next();
+      return;
+    }
     res.status(500).json({ error: 'Failed to initialize guest academic workspace.' });
   }
 }

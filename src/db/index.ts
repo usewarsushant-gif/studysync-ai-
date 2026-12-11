@@ -6,6 +6,10 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+export function isDatabaseConfigured(): boolean {
+  return Boolean(process.env['DATABASE_URL']?.trim() || process.env['SQL_HOST']?.trim());
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
     const connectionString = process.env['DATABASE_URL']?.trim();

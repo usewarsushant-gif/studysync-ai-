@@ -16,8 +16,18 @@ import { dispatchAutomationEvent } from '../services/automationEngine.ts';
 const router = Router();
 
 router.get('/auth/me', async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  if (user.id <= 0) {
+    res.json({
+      user,
+      enrollments: [],
+      subjects: [],
+      announcements: [],
+    });
+    return;
+  }
+
   try {
-    const user = req.user!;
     await ensureDefaultSubjects(user.id);
 
     const [enrollments, allSubjects, recentAnnouncements] = await Promise.all([
@@ -47,7 +57,12 @@ router.get('/auth/me', async (req: AuthRequest, res: Response) => {
     });
   } catch (error) {
     console.error('Failed to fetch auth context:', error);
-    res.status(500).json({ error: 'Database query failed. Please try again later.' });
+    res.json({
+      user,
+      enrollments: [],
+      subjects: [],
+      announcements: [],
+    });
   }
 });
 
@@ -165,12 +180,16 @@ router.delete('/users/enrollments/:subjectId', async (req: AuthRequest, res: Res
 });
 
 router.get('/subjects', async (req: AuthRequest, res: Response) => {
+  if (req.user!.id <= 0) {
+    res.json({ subjects: [] });
+    return;
+  }
   try {
     const all = await ensureDefaultSubjects(req.user!.id);
     res.json({ subjects: all });
   } catch (error) {
     console.error('List subjects failed:', error);
-    res.status(500).json({ error: 'Failed to load subjects.' });
+    res.json({ subjects: [] });
   }
 });
 

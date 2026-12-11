@@ -461,3 +461,53 @@ test('Shared createApiApp handles /api/health and returns JSON 404 for unknown A
   }
 });
 
+test('Vercel api/index handler restores __path rewrite and serves Guest Mode 0-defaults when DB is unconfigured', async () => {
+  const { default: handler } = await import('../../api/index.ts');
+  const http = await import('node:http');
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevSqlHost = process.env.SQL_HOST;
+  delete process.env.DATABASE_URL;
+  delete process.env.SQL_HOST;
+
+  const server = http.createServer((req, res) => handler(req, res));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address() as { port: number };
+    const overviewRes = await fetch(
+      `http://127.0.0.1:${addr.port}/api/index?__path=/api/analytics/overview`,
+      { headers: { 'X-Guest-Id': 'guest_vercel_test_01' } }
+    );
+    assert.equal(overviewRes.status, 200);
+    const overviewJson = (await overviewRes.json()) as {
+      kpis: { totalSubjects: number; avgQuizScore: number };
+      weeklyStudy: unknown[];
+    };
+    assert.equal(overviewJson.kpis.totalSubjects, 0);
+    assert.equal(overviewJson.kpis.avgQuizScore, 0);
+    assert.equal(overviewJson.weeklyStudy.length, 7);
+
+    const tasksRes = await fetch(
+      `http://127.0.0.1:${addr.port}/api/index?__path=/api/tasks`,
+      { headers: { 'X-Guest-Id': 'guest_vercel_test_01' } }
+    );
+    assert.equal(tasksRes.status, 200);
+    const tasksJson = (await tasksRes.json()) as { tasks: unknown[] };
+    assert.deepEqual(tasksJson.tasks, []);
+
+    const meRes = await fetch(
+      `http://127.0.0.1:${addr.port}/api/index?__path=/api/auth/me`,
+      { headers: { 'X-Guest-Id': 'guest_vercel_test_01' } }
+    );
+    assert.equal(meRes.status, 200);
+    const meJson = (await meRes.json()) as { user: { displayName: string } };
+    assert.equal(meJson.user.displayName, 'Guest Student');
+  } finally {
+    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    if (prevSqlHost !== undefined) process.env.SQL_HOST = prevSqlHost;
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+
